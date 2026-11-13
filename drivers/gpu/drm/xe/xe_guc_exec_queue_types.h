@@ -42,6 +42,14 @@ struct xe_guc_exec_queue {
 	struct work_struct destroy_async;
 	/** @resume_time: time of last resume */
 	u64 resume_time;
+	/**
+	 * @dbg_serial: debug-only unique id for this GuC registration. Unlike
+	 * @id it is never reused, so this queue can be told apart from a later
+	 * queue that inherited its guc_id.
+	 */
+	u64 dbg_serial;
+	/** @dbg_disable_ts: debug-only ktime the last SCHED_DISABLE was sent */
+	u64 dbg_disable_ts;
 	/** @state: GuC specific state for this xe_exec_queue */
 	atomic_t state;
 	/** @wqi_head: work queue item tail */

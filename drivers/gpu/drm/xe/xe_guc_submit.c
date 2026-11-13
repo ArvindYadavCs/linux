@@ -406,6 +406,27 @@ static void __release_guc_id(struct xe_guc *guc, struct xe_exec_queue *q,
 	mutex_unlock(&guc->submission_state.lock);
 }
 
+/*
+ * Debug instrumentation for the CCS memory-CAT-error regression.
+ *
+ * guc_ids are recycled, so two different exec queues in the same test round
+ * both report "guc_id=3" and the log cannot tell them apart.  Stamp every
+ * registration with a serial that is never reused and print it on every
+ * scheduling transition, so the queue that took the CAT error can be
+ * distinguished from the queue whose schedule-disable later goes unanswered.
+ */
+static atomic64_t xe_dbg_serial = ATOMIC64_INIT(0);
+static u64 xe_dbg_cat_serial;
+static u64 xe_dbg_cat_ts;
+
+#define XE_DBG_FMT "serial=%llu guc_id=%d class=%s state=0x%04x flags=0x%lx pid=%d comm=%s"
+#define XE_DBG_ARGS(q)							\
+	(q)->guc->dbg_serial, (q)->guc->id,				\
+	xe_hw_engine_class_to_str((q)->class),				\
+	atomic_read(&(q)->guc->state), (q)->flags,			\
+	((q)->vm && (q)->vm->xef) ? (q)->vm->xef->pid : -1,		\
+	((q)->vm && (q)->vm->xef) ? (q)->vm->xef->process_name : "none"
+
 static int alloc_guc_id(struct xe_guc *guc, struct xe_exec_queue *q)
 {
 	int ret, i;
@@ -418,6 +439,8 @@ static int alloc_guc_id(struct xe_guc *guc, struct xe_exec_queue *q)
 		return ret;
 
 	q->guc->id = ret;
+	q->guc->dbg_serial = atomic64_inc_return(&xe_dbg_serial);
+	xe_gt_info(q->gt, "DBG guc-id-alloc   " XE_DBG_FMT, XE_DBG_ARGS(q));
 
 	/* Reserve empty slots. */
 	for (i = 0; i < q->width; ++i) {
@@ -1299,6 +1322,9 @@ static void disable_scheduling_deregister(struct xe_guc *guc,
 	set_exec_queue_destroyed(q);
 	trace_xe_exec_queue_scheduling_disable(q);
 
+	q->guc->dbg_disable_ts = ktime_get();
+	xe_gt_info(q->gt, "DBG h2g-dis+dereg  " XE_DBG_FMT, XE_DBG_ARGS(q));
+
 	/*
 	 * Reserve space for both G2H here as the 2nd G2H is sent from a G2H
 	 * handler and we are not allowed to reserved G2H space in handlers.
@@ -1504,6 +1530,10 @@ static void disable_scheduling(struct xe_exec_queue *q, bool immediate)
 	set_exec_queue_pending_disable(q);
 	trace_xe_exec_queue_scheduling_disable(q);
 
+	q->guc->dbg_disable_ts = ktime_get();
+	xe_gt_info(q->gt, "DBG h2g-disable    " XE_DBG_FMT " immediate=%d",
+		   XE_DBG_ARGS(q), immediate);
+
 	if (xe_exec_queue_is_multi_queue_secondary(q))
 		handle_multi_queue_secondary_sched_done(guc, q, 0);
 	else
@@ -1568,6 +1598,16 @@ guc_exec_queue_timedout_job(struct drm_sched_job *drm_job)
 	if (xe_exec_queue_is_multi_queue(q) &&
 	    READ_ONCE(q->multi_queue.group->banned))
 		skip_timeout_check = true;
+
+	xe_gt_info(q->gt, "DBG tdr-enter      " XE_DBG_FMT
+		   " started=%d head=0x%x tail=0x%x ts=0x%llx skip=%d"
+		   " cat_serial=%llu cat_age=%lldms",
+		   XE_DBG_ARGS(q), xe_sched_job_started(job),
+		   xe_lrc_ring_head(q->lrc[0]), xe_lrc_ring_tail(q->lrc[0]),
+		   xe_lrc_timestamp(q->lrc[0]), skip_timeout_check,
+		   xe_dbg_cat_serial,
+		   xe_dbg_cat_ts ?
+		   ktime_ms_delta(ktime_get(), xe_dbg_cat_ts) : -1);
 
 	/* LR jobs can only get here if queue has been killed or hit an error */
 	if (xe_exec_queue_is_lr(q))
@@ -1652,6 +1692,13 @@ trigger_reset:
 				xe_gt_warn(guc_to_gt(guc),
 					   "Schedule disable failed to respond, guc_id=%d",
 					   primary->guc->id);
+
+			xe_gt_info(primary->gt, "DBG stuck-disable  " XE_DBG_FMT
+				   " cat_serial=%llu same_queue_as_cat=%d cat_age=%lldms",
+				   XE_DBG_ARGS(primary), xe_dbg_cat_serial,
+				   primary->guc->dbg_serial == xe_dbg_cat_serial,
+				   xe_dbg_cat_ts ?
+				   ktime_ms_delta(ktime_get(), xe_dbg_cat_ts) : -1);
 			xe_devcoredump(primary, job,
 				       "Schedule disable failed to respond, guc_id=%d, ret=%d, guc_read=%d",
 				       primary->guc->id, ret, xe_guc_read_stopped(guc));
@@ -3182,6 +3229,12 @@ static void handle_sched_done(struct xe_guc *guc, struct xe_exec_queue *q,
 {
 	trace_xe_exec_queue_scheduling_done(q);
 
+	xe_gt_info(q->gt, "DBG g2h-sched-done " XE_DBG_FMT
+		   " runnable=%u after=%lldms",
+		   XE_DBG_ARGS(q), runnable_state,
+		   q->guc->dbg_disable_ts ?
+		   ktime_ms_delta(ktime_get(), q->guc->dbg_disable_ts) : -1);
+
 	if (runnable_state == 1) {
 		xe_gt_assert(guc_to_gt(guc), exec_queue_pending_enable(q));
 
@@ -3263,6 +3316,8 @@ int xe_guc_sched_done_handler(struct xe_guc *guc, u32 *msg, u32 len)
 static void handle_deregister_done(struct xe_guc *guc, struct xe_exec_queue *q)
 {
 	trace_xe_exec_queue_deregister_done(q);
+
+	xe_gt_info(q->gt, "DBG g2h-dereg-done " XE_DBG_FMT, XE_DBG_ARGS(q));
 
 	clear_exec_queue_registered(q);
 	__guc_exec_queue_destroy(guc, q);
@@ -3400,6 +3455,10 @@ int xe_guc_exec_queue_memory_cat_error_handler(struct xe_guc *guc, u32 *msg,
 			   xe_hw_engine_class_to_str(q->class), q->logical_mask, guc_id);
 
 	trace_xe_exec_queue_memory_cat_error(q);
+
+	xe_dbg_cat_serial = q->guc->dbg_serial;
+	xe_dbg_cat_ts = ktime_get();
+	xe_gt_info(gt, "DBG cat-error      " XE_DBG_FMT, XE_DBG_ARGS(q));
 
 	/* Treat the same as engine reset */
 	xe_guc_exec_queue_reset_trigger_cleanup(q);
