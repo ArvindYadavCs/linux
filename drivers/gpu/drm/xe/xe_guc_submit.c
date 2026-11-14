@@ -16,6 +16,7 @@
 #include "abi/guc_actions_abi.h"
 #include "abi/guc_actions_slpc_abi.h"
 #include "abi/guc_klvs_abi.h"
+#include "regs/xe_engine_regs.h"
 #include "xe_assert.h"
 #include "xe_bo.h"
 #include "xe_devcoredump.h"
@@ -241,11 +242,15 @@ static void guc_submit_sw_fini(struct drm_device *drm, void *arg)
 	xa_destroy(&guc->submission_state.exec_queue_lookup);
 }
 
+static void xe_dbg_stop_sampler(void);
+
 static void guc_submit_fini(void *arg)
 {
 	struct xe_guc *guc = arg;
 	struct xe_exec_queue *q;
 	unsigned long index;
+
+	xe_dbg_stop_sampler();
 
 	/* Drop any wedged queue refs */
 	mutex_lock(&guc->submission_state.lock);
@@ -418,6 +423,72 @@ static void __release_guc_id(struct xe_guc *guc, struct xe_exec_queue *q,
 static atomic64_t xe_dbg_serial = ATOMIC64_INIT(0);
 static u64 xe_dbg_cat_serial;
 static u64 xe_dbg_cat_ts;
+
+/*
+ * Is the engine physically hung after a CAT error, or idle but mis-tracked
+ * by GuC? Sample the engine's own registers across the whole window between
+ * the CAT error and the GT reset that eventually recovers it. If HEAD stays
+ * short of TAIL with ACTHD frozen for the full 65s, the engine is stuck on
+ * an instruction and only a reset can clear it. If it goes idle early while
+ * SCHED_DISABLE still never completes, the engine is fine and the stuck
+ * state is GuC-side bookkeeping.
+ */
+static struct xe_hw_engine *xe_dbg_hwe;
+static unsigned int xe_dbg_sample_idx;
+static const unsigned int xe_dbg_sample_ms[] = {
+	0, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 60000, 64000, 65000,
+};
+
+static void xe_dbg_engine_state(struct xe_hw_engine *hwe, const char *what,
+				s64 age_ms)
+{
+	struct xe_gt *gt = hwe->gt;
+	CLASS(xe_force_wake, fw_ref)(gt_to_fw(gt), XE_FORCEWAKE_ALL);
+
+	if (!xe_force_wake_ref_has_domain(fw_ref.domains, XE_FORCEWAKE_ALL)) {
+		xe_gt_info(gt, "DBG %-14s age=%lldms forcewake failed", what, age_ms);
+		return;
+	}
+
+	xe_gt_info(gt,
+		   "DBG %-14s age=%lldms class=%s head=0x%08x tail=0x%08x ctl=0x%08x acthd=0x%08x_%08x ipehr=0x%08x mi_mode=0x%08x esl=0x%08x_%08x",
+		   what, age_ms, xe_hw_engine_class_to_str(hwe->class),
+		   xe_hw_engine_mmio_read32(hwe, RING_HEAD(0)),
+		   xe_hw_engine_mmio_read32(hwe, RING_TAIL(0)),
+		   xe_hw_engine_mmio_read32(hwe, RING_CTL(0)),
+		   xe_hw_engine_mmio_read32(hwe, RING_ACTHD_UDW(0)),
+		   xe_hw_engine_mmio_read32(hwe, RING_ACTHD(0)),
+		   xe_hw_engine_mmio_read32(hwe, RING_IPEHR(0)),
+		   xe_hw_engine_mmio_read32(hwe, RING_MI_MODE(0)),
+		   xe_hw_engine_mmio_read32(hwe, RING_EXECLIST_STATUS_HI(0)),
+		   xe_hw_engine_mmio_read32(hwe, RING_EXECLIST_STATUS_LO(0)));
+}
+
+static void xe_dbg_sample_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(xe_dbg_sampler, xe_dbg_sample_fn);
+
+static void xe_dbg_sample_fn(struct work_struct *work)
+{
+	struct xe_hw_engine *hwe = xe_dbg_hwe;
+	unsigned int idx = xe_dbg_sample_idx;
+
+	if (!hwe || idx >= ARRAY_SIZE(xe_dbg_sample_ms))
+		return;
+
+	xe_dbg_engine_state(hwe, "engine-sample",
+			    ktime_ms_delta(ktime_get(), xe_dbg_cat_ts));
+
+	if (++xe_dbg_sample_idx < ARRAY_SIZE(xe_dbg_sample_ms))
+		schedule_delayed_work(&xe_dbg_sampler,
+				      msecs_to_jiffies(xe_dbg_sample_ms[xe_dbg_sample_idx] -
+						       xe_dbg_sample_ms[idx]));
+}
+
+static void xe_dbg_stop_sampler(void)
+{
+	xe_dbg_hwe = NULL;
+	cancel_delayed_work_sync(&xe_dbg_sampler);
+}
 
 #define XE_DBG_FMT "serial=%llu guc_id=%d class=%s state=0x%04x flags=0x%lx pid=%d comm=%s"
 #define XE_DBG_ARGS(q)							\
@@ -1699,6 +1770,11 @@ trigger_reset:
 				   primary->guc->dbg_serial == xe_dbg_cat_serial,
 				   xe_dbg_cat_ts ?
 				   ktime_ms_delta(ktime_get(), xe_dbg_cat_ts) : -1);
+
+			if (primary->hwe)
+				xe_dbg_engine_state(primary->hwe, "engine-stuck",
+						    ktime_ms_delta(ktime_get(),
+								   xe_dbg_cat_ts));
 			xe_devcoredump(primary, job,
 				       "Schedule disable failed to respond, guc_id=%d, ret=%d, guc_read=%d",
 				       primary->guc->id, ret, xe_guc_read_stopped(guc));
@@ -3459,6 +3535,10 @@ int xe_guc_exec_queue_memory_cat_error_handler(struct xe_guc *guc, u32 *msg,
 	xe_dbg_cat_serial = q->guc->dbg_serial;
 	xe_dbg_cat_ts = ktime_get();
 	xe_gt_info(gt, "DBG cat-error      " XE_DBG_FMT, XE_DBG_ARGS(q));
+
+	xe_dbg_hwe = q->hwe;
+	xe_dbg_sample_idx = 0;
+	mod_delayed_work(system_wq, &xe_dbg_sampler, 0);
 
 	/* Treat the same as engine reset */
 	xe_guc_exec_queue_reset_trigger_cleanup(q);
