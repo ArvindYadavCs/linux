@@ -3463,6 +3463,18 @@ int xe_guc_exec_queue_memory_cat_error_handler(struct xe_guc *guc, u32 *msg,
 	/* Treat the same as engine reset */
 	xe_guc_exec_queue_reset_trigger_cleanup(q);
 
+	/*
+	 * A CAT error leaves the engine unusable, but this context tears down
+	 * cleanly - GuC acknowledges its schedule disable and deregisters it -
+	 * so nothing downstream reveals the damage. The next queue registered
+	 * on the engine inherits it: its jobs never execute, GuC never
+	 * acknowledges its schedule disable, and it hangs for its full timeout
+	 * before guc_exec_queue_timedout_job() asks for the GT reset that is
+	 * the actual recovery. Request that reset here, where the error is
+	 * known, rather than from an unrelated queue a minute later.
+	 */
+	xe_gt_reset_async(gt);
+
 	return 0;
 }
 
