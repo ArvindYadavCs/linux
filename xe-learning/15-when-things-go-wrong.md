@@ -326,6 +326,8 @@ land in the same place:
 xe_sched_tdr_queue_imm(&q->guc->sched);
 ```
 
+![CAT error handling](diagrams/cat-error.png)
+
 **One recovery path, several doorbells.** That is also why
 `guc_exec_queue_timedout_job()` checks so much state at its top: it
 genuinely doesn't know which door it came in through.

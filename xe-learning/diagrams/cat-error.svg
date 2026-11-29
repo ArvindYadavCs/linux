@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="850" viewBox="0 0 980 850"
+     font-family="DejaVu Sans, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4A6A8A"/>
+    </marker>
+  </defs>
+
+  <rect width="980" height="850" fill="#FFFFFF"/>
+
+  <!-- Title -->
+  <text x="490" y="50" text-anchor="middle" font-size="28" font-weight="bold" fill="#1F2D3D">What happens on a CAT error</text>
+  <text x="490" y="80" text-anchor="middle" font-size="15" fill="#4A5A6A">CAT error = the GPU tried to touch memory it is not allowed to touch</text>
+
+  <!-- ===== Main path (left) ===== -->
+
+  <!-- Box 1 -->
+  <rect x="40" y="115" width="510" height="96" rx="12" fill="#EEF4FB" stroke="#7A9CC6" stroke-width="1.5"/>
+  <circle cx="74" cy="145" r="16" fill="#2F5D8A"/>
+  <text x="74" y="151" text-anchor="middle" font-size="16" font-weight="bold" fill="#FFFFFF">1</text>
+  <text x="102" y="151" font-size="18" font-weight="bold" fill="#1F2D3D">The GPU touches a bad address</text>
+  <text x="102" y="176" font-size="15" fill="#1F2D3D">GuC sends Xe a message saying which queue did it</text>
+  <text x="102" y="198" font-size="12.5" font-family="DejaVu Sans Mono, monospace" fill="#6B7785">G2H message, carries the queue's guc_id</text>
+
+  <line x1="295" y1="211" x2="295" y2="253" stroke="#4A6A8A" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Box 2 -->
+  <rect x="40" y="255" width="510" height="96" rx="12" fill="#EEF4FB" stroke="#7A9CC6" stroke-width="1.5"/>
+  <circle cx="74" cy="285" r="16" fill="#2F5D8A"/>
+  <text x="74" y="291" text-anchor="middle" font-size="16" font-weight="bold" fill="#FFFFFF">2</text>
+  <text x="102" y="291" font-size="18" font-weight="bold" fill="#1F2D3D">Xe marks the queue RESET</text>
+  <text x="102" y="316" font-size="15" fill="#1F2D3D">…and runs the hang handler now. No 5-second wait.</text>
+  <text x="102" y="338" font-size="12.5" font-family="DejaVu Sans Mono, monospace" fill="#6B7785">xe_guc_exec_queue_memory_cat_error_handler()</text>
+
+  <line x1="295" y1="351" x2="295" y2="393" stroke="#4A6A8A" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Box 3 -->
+  <rect x="40" y="395" width="510" height="96" rx="12" fill="#EEF4FB" stroke="#7A9CC6" stroke-width="1.5"/>
+  <circle cx="74" cy="425" r="16" fill="#2F5D8A"/>
+  <text x="74" y="431" text-anchor="middle" font-size="16" font-weight="bold" fill="#FFFFFF">3</text>
+  <text x="102" y="431" font-size="18" font-weight="bold" fill="#1F2D3D">Ban the queue, ask GuC to stop it</text>
+  <text x="102" y="456" font-size="15" fill="#1F2D3D">No "is it really hung?" check. RESET already says so.</text>
+  <text x="102" y="478" font-size="12.5" font-family="DejaVu Sans Mono, monospace" fill="#6B7785">guc_exec_queue_timedout_job()</text>
+
+  <line x1="295" y1="491" x2="295" y2="553" stroke="#4A6A8A" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="307" y="527" font-size="13" fill="#2E7D32" font-weight="bold">GuC answers</text>
+
+  <!-- Box 4 (usual case) -->
+  <rect x="40" y="555" width="510" height="96" rx="12" fill="#E8F5E9" stroke="#6AA36F" stroke-width="1.5"/>
+  <circle cx="74" cy="585" r="16" fill="#2E7D32"/>
+  <text x="74" y="591" text-anchor="middle" font-size="16" font-weight="bold" fill="#FFFFFF">4</text>
+  <text x="102" y="591" font-size="18" font-weight="bold" fill="#1F2D3D">Fail the jobs. Done.</text>
+  <text x="102" y="616" font-size="15" fill="#1F2D3D">Bad job gets -EIO. Jobs behind it get -ECANCELED.</text>
+  <text x="102" y="638" font-size="15" fill="#1F2D3D">Only this one queue is affected.</text>
+  <rect x="430" y="544" width="100" height="22" rx="11" fill="#2E7D32"/>
+  <text x="480" y="559" text-anchor="middle" font-size="11" font-weight="bold" fill="#FFFFFF">USUAL CASE</text>
+
+  <!-- ===== Escalation path (right) ===== -->
+
+  <line x1="550" y1="443" x2="638" y2="443" stroke="#4A6A8A" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="594" y="431" text-anchor="middle" font-size="13" fill="#B7791F" font-weight="bold">GuC silent</text>
+  <text x="594" y="463" text-anchor="middle" font-size="13" fill="#B7791F" font-weight="bold">for 5 s</text>
+
+  <!-- Box A (rare) -->
+  <rect x="640" y="395" width="300" height="112" rx="12" fill="#FFF4D6" stroke="#D4A72C" stroke-width="1.5"/>
+  <text x="662" y="431" font-size="18" font-weight="bold" fill="#1F2D3D">Reset the whole GT</text>
+  <text x="662" y="456" font-size="15" fill="#1F2D3D">Every queue on this GT pauses.</text>
+  <text x="662" y="478" font-size="15" fill="#1F2D3D">Innocent ones replay their work.</text>
+  <text x="662" y="498" font-size="12.5" font-family="DejaVu Sans Mono, monospace" fill="#6B7785">xe_gt_reset_async()</text>
+  <rect x="862" y="384" width="58" height="22" rx="11" fill="#B7791F"/>
+  <text x="891" y="399" text-anchor="middle" font-size="11" font-weight="bold" fill="#FFFFFF">RARE</text>
+
+  <line x1="790" y1="507" x2="790" y2="553" stroke="#4A6A8A" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="802" y="535" font-size="13" fill="#B23B26" font-weight="bold">reset fails</text>
+
+  <!-- Box B (last resort) -->
+  <rect x="640" y="555" width="300" height="112" rx="12" fill="#FDE8E4" stroke="#D0705C" stroke-width="1.5"/>
+  <text x="662" y="591" font-size="18" font-weight="bold" fill="#1F2D3D">Wedge the device</text>
+  <text x="662" y="616" font-size="15" fill="#1F2D3D">GPU unusable until</text>
+  <text x="662" y="638" font-size="15" fill="#1F2D3D">rebind or bus reset.</text>
+  <text x="662" y="658" font-size="12.5" font-family="DejaVu Sans Mono, monospace" fill="#6B7785">xe_device_declare_wedged()</text>
+  <rect x="822" y="544" width="98" height="22" rx="11" fill="#B23B26"/>
+  <text x="871" y="559" text-anchor="middle" font-size="11" font-weight="bold" fill="#FFFFFF">LAST RESORT</text>
+
+  <!-- ===== The one idea ===== -->
+  <rect x="40" y="705" width="900" height="120" rx="12" fill="#F4F6F8" stroke="#C9D1DA" stroke-width="1"/>
+  <text x="64" y="737" font-size="16" font-weight="bold" fill="#1F2D3D">The one idea</text>
+  <text x="64" y="763" font-size="15" fill="#1F2D3D">A CAT error takes the same path as a hung job (Chapter 15). It just starts right away</text>
+  <text x="64" y="785" font-size="15" fill="#1F2D3D">and skips the "is it really hung?" check. The bad job gets -EIO instead of -ETIME,</text>
+  <text x="64" y="807" font-size="15" fill="#1F2D3D">so the app can tell "bad memory access" apart from "took too long".</text>
+</svg>
